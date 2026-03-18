@@ -1,0 +1,228 @@
+require("dotenv").config();
+const express = require("express");
+const axios = require("axios");
+const crypto = require("crypto");
+const cors = require("cors");
+const midtransClient = require("midtrans-client");
+
+const app = express();
+app.use(express.json());
+app.use(cors());
+app.use(express.static("public"));
+
+const username = process.env.DIGI_USERNAME;
+const apiKey = process.env.DIGI_API_KEY;
+
+const snap = new midtransClient.Snap({
+  isProduction: false,
+  serverKey: process.env.MIDTRANS_SERVER_KEY,
+});
+
+const orders = {};
+
+function sign(ref_id) {
+  return crypto
+    .createHash("md5")
+    .update(username + apiKey + ref_id)
+    .digest("hex");
+}
+
+// ambil produk
+app.post("/products", async (req, res) => {
+  const s = crypto
+    .createHash("md5")
+    .update(username + apiKey + "pricelist")
+    .digest("hex");
+
+  const response = await axios.post(
+    "https://api.digiflazz.com/v1/price-list",
+    {
+      cmd: "prepaid",
+      username,
+      sign: s,
+    }
+  );
+
+  const allowed = [
+    "Mobile Legends",
+    "Free Fire",
+    "PUBG MOBILE",
+    "Valorant",
+    "Roblox",
+    "FC Mobile"
+  ];
+
+  const data = response.data.data
+    .filter(i => allowed.includes(i.brand))
+    .map(i => ({
+      brand: i.brand,
+      name: i.product_name,
+      sku: i.buyer_sku_code,
+      price: i.price + 1500
+    }));
+
+  res.json(data);
+});
+
+// pembayaran
+app.post("/pay", async (req, res) => {
+  const { sku, userId, price } = req.body;
+
+  const order_id = "ORDER-" + Date.now();
+  orders[order_id] = { sku, userId };
+
+  const transaction = await snap.createTransaction({
+    transaction_details: {
+      order_id,
+      gross_amount: price,
+    },
+  });
+
+  res.json({
+    token: transaction.token,
+    order_id
+  });
+});
+
+// callback otomatis
+app.post("/callback", async (req, res) => {
+  const data = req.body;
+  const order_id = data.order_id;
+
+  if (data.transaction_status === "settlement") {
+    const order = orders[order_id];
+
+    if (order) {
+      const ref_id = "INV-" + Date.now();
+
+      await axios.post(
+        "https://api.digiflazz.com/v1/transaction",
+        {
+          username,
+          buyer_sku_code: order.sku,
+          customer_no: order.userId,
+          ref_id,
+          sign: sign(ref_id),
+        }
+      );
+
+      console.log("TOPUP BERHASIL");
+    }
+  }
+
+  res.send("OK");
+});
+
+app.listen(3000, () => {
+  console.log("Server jalan");
+});
+{
+  "name": "naga-hitam-store",
+  "version": "1.0.0",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "axios": "^1.6.0",
+    "cors": "^2.8.5",
+    "dotenv": "^16.0.0",
+    "express": "^4.18.2",
+    "midtrans-client": "^1.3.1"
+  }
+}
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Naga Hitam Store</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <script src="https://app.sandbox.midtrans.com/snap/snap.js"></script>
+
+  <style>
+    body { font-family: Arial; background:#111; color:white; }
+    .grid { display:grid; grid-template-columns:repeat(2,1fr); gap:10px; }
+    .game { background:#222; padding:20px; text-align:center; cursor:pointer; }
+    .card { background:#222; padding:15px; margin-top:10px; }
+    input, select { width:100%; padding:10px; margin:10px 0; }
+    button { padding:10px; width:100%; background:#00ffcc; border:none; }
+    .hidden { display:none; }
+  </style>
+</head>
+
+<body>
+
+<h2>🐉 Naga Hitam Store</h2>
+
+<div id="menu" class="grid">
+  <div class="game" onclick="openGame('Mobile Legends')">ML</div>
+  <div class="game" onclick="openGame('Free Fire')">FF</div>
+  <div class="game" onclick="openGame('PUBG MOBILE')">PUBG</div>
+  <div class="game" onclick="openGame('Valorant')">Valorant</div>
+  <div class="game" onclick="openGame('Roblox')">Roblox</div>
+  <div class="game" onclick="openGame('FC Mobile')">FC</div>
+</div>
+
+<div id="topup" class="hidden">
+  <div class="card">
+    <h3 id="title"></h3>
+    <input id="userId" placeholder="Masukkan ID">
+    <select id="sku"></select>
+    <button onclick="pay()">Bayar</button>
+
+    <p style="font-size:12px;color:red;">
+      Jika ada masalah hubungi admin:<br>
+      +62 853-5589-1359
+    </p>
+  </div>
+</div>
+
+<script>
+let products = [];
+
+async function loadProducts() {
+  const res = await fetch("/products", { method:"POST" });
+  products = await res.json();
+}
+
+function openGame(game) {
+  document.getElementById("menu").classList.add("hidden");
+  document.getElementById("topup").classList.remove("hidden");
+
+  document.getElementById("title").innerText = game;
+
+  const select = document.getElementById("sku");
+  select.innerHTML = "";
+
+  products
+    .filter(p => p.brand === game)
+    .forEach(p => {
+      const opt = document.createElement("option");
+      opt.value = JSON.stringify(p);
+      opt.text = p.name + " - Rp " + p.price;
+      select.appendChild(opt);
+    });
+}
+
+async function pay() {
+  const userId = document.getElementById("userId").value;
+  const data = JSON.parse(document.getElementById("sku").value);
+
+  const res = await fetch("/pay", {
+    method:"POST",
+    headers:{ "Content-Type":"application/json" },
+    body: JSON.stringify({
+      sku: data.sku,
+      userId,
+      price: data.price
+    })
+  });
+
+  const pay = await res.json();
+  snap.pay(pay.token);
+}
+
+loadProducts();
+</script>
+
+</body>
+</html>
